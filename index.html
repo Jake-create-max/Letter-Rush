@@ -1,0 +1,228 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LETTER RUSH</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px;background:#101522;color:#fff;font-family:Arial,sans-serif}
+main{max-width:520px;margin:auto}
+h1{font-size:32px;color:#ffd34e;margin-bottom:5px}
+.sub{color:#aeb8cc;margin-top:0}
+.card{background:#1d2739;padding:18px;border-radius:14px;margin:16px 0}
+input,button{width:100%;padding:14px;border-radius:9px;border:0;font-size:16px;margin:6px 0}
+input{background:#fff;color:#111}
+button{background:#ffd34e;color:#171717;font-weight:bold}
+button.secondary{background:#35445e;color:white}
+button:disabled{opacity:.5}
+.small{font-size:13px;color:#aeb8cc}
+#status{color:#ffd34e;white-space:pre-wrap}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bde5ff;font-size:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>LETTER RUSH ⚡</h1>
+<p class="sub">Think fast. Type faster. Win!</p>
+
+<section class="card">
+<h3>Create a room</h3>
+<input id="hostName" placeholder="Your player name">
+<button onclick="createRoom()">Create new game</button>
+</section>
+
+<section class="card">
+<h3>Join a room</h3>
+<input id="playerName" placeholder="Your player name">
+<input id="roomCode" placeholder="Enter room code">
+<button class="secondary" onclick="joinRoom()">Join game</button>
+</section>
+
+<section class="card">
+<h3>Your game</h3>
+<p id="roomInfo">No room joined yet.</p>
+<button class="secondary" onclick="refreshState()">Refresh game</button>
+<button onclick="startRound()">Start round (host)</button>
+</section>
+
+<section class="card">
+<h3>Current round</h3>
+<p id="roundInfo">Waiting for a game...</p>
+<input id="word" placeholder="Type your answer">
+<button onclick="submitWord()">Submit answer</button>
+</section>
+
+<section class="card">
+<h3>Game information</h3>
+<p id="status">Ready when you are!</p>
+<pre id="details"></pre>
+</section>
+</main>
+
+<script>
+const SUPABASE_URL = "https://rxdjfcbmvcaxtgmuxyyj.supabase.co/rest/v1/";
+const SUPABASE_KEY = "sb_publishable_QGRVFpNXjUfvedVAAZNKiA_-BTeF7K3";
+const FUNCTION_URL = SUPABASE_URL.replace(/\/$/,"") + "/functions/v1/letter-rush";
+
+let roomCode = "";
+let hostToken = "";
+let playerToken = "";
+
+function findValue(obj, names) {
+  if (!obj || typeof obj !== "object") return "";
+  for (const name of names) {
+    if (obj[name] !== undefined && obj[name] !== null) return obj[name];
+  }
+  for (const value of Object.values(obj)) {
+    if (value && typeof value === "object") {
+      const found = findValue(value, names);
+      if (found !== "") return found;
+    }
+  }
+  return "";
+}
+
+async function callGame(action, extra={}) {
+  const response = await fetch(FUNCTION_URL, {
+    method:"POST",
+    headers:{
+      "Content-Type":"application/json",
+      "apikey":SUPABASE_KEY,
+      "Authorization":"Bearer "+SUPABASE_KEY
+    },
+    body:JSON.stringify({action, ...extra})
+  });
+
+  const data = await response.json();
+  document.getElementById("details").textContent =
+    JSON.stringify(data,null,2);
+
+  if (!response.ok || data.error) {
+    throw new Error(data.error || data.message || "Request failed");
+  }
+  return data;
+}
+
+function showStatus(message) {
+  document.getElementById("status").textContent = message;
+}
+
+async function createRoom() {
+  try {
+    const name = document.getElementById("hostName").value.trim();
+    if (!name) return showStatus("Enter your name first.");
+
+    showStatus("Creating your room...");
+    const data = await callGame("create_room",{name});
+
+    roomCode = findValue(data,["room_code","code"]);
+    hostToken = findValue(data,["host_token"]);
+    playerToken = findValue(data,["player_token"]);
+
+    if (roomCode) {
+      document.getElementById("roomCode").value = roomCode;
+      document.getElementById("roomInfo").textContent =
+        "Room code: "+roomCode;
+      localStorage.setItem("lr_room",roomCode);
+      if(hostToken) localStorage.setItem("lr_host",hostToken);
+      if(playerToken) localStorage.setItem("lr_player",playerToken);
+      showStatus("Room created! Share the room code with your players.");
+      refreshState();
+    } else {
+      showStatus("Room response received. Check the game information below.");
+    }
+  } catch(e) { showStatus("Error: "+e.message); }
+}
+
+async function joinRoom() {
+  try {
+    const name = document.getElementById("playerName").value.trim();
+    roomCode = document.getElementById("roomCode").value.trim().toUpperCase();
+    if (!name || !roomCode) return showStatus("Enter your name and room code.");
+
+    showStatus("Joining room...");
+    const data = await callGame("join_room",{code:roomCode,name});
+
+    playerToken = findValue(data,["player_token"]);
+    if(playerToken) localStorage.setItem("lr_player",playerToken);
+    localStorage.setItem("lr_room",roomCode);
+
+    document.getElementById("roomInfo").textContent =
+      "Joined room: "+roomCode;
+    showStatus("You've joined! Waiting for the host.");
+    refreshState();
+  } catch(e) { showStatus("Error: "+e.message); }
+}
+
+async function refreshState() {
+  try {
+    if(!roomCode) roomCode = localStorage.getItem("lr_room") || "";
+    if(!roomCode) return showStatus("Join or create a room first.");
+
+    const data = await callGame("get_state",{code:roomCode});
+    const round = findValue(data,["round_number","round"]);
+    const letter = findValue(data,["letter"]);
+    const length = findValue(data,["word_length","required_length"]);
+    const players = findValue(data,["players"]);
+
+    document.getElementById("roomInfo").textContent =
+      "Room code: "+roomCode;
+
+    document.getElementById("roundInfo").textContent =
+      "Round: "+(round || "Waiting")+
+      "\nLetter: "+(letter || "—")+
+      "\nRequired word length: "+(length || "—")+
+      "\nPlayers: "+(Array.isArray(players)?players.length:"See game information");
+
+    showStatus("Game state updated.");
+  } catch(e) { showStatus("Error: "+e.message); }
+}
+
+async function startRound() {
+  try {
+    if(!roomCode) return showStatus("Create a room first.");
+    if(!hostToken) hostToken = localStorage.getItem("lr_host") || "";
+    if(!hostToken) return showStatus("Host details not found. Create a new room.");
+
+    showStatus("Starting round...");
+    await callGame("start_round",{
+      code:roomCode,
+      host_token:hostToken
+    });
+    refreshState();
+  } catch(e) { showStatus("Error: "+e.message); }
+}
+
+async function submitWord() {
+  try {
+    const word = document.getElementById("word").value.trim();
+    if(!roomCode) return showStatus("Join a room first.");
+    if(!playerToken) playerToken = localStorage.getItem("lr_player") || "";
+    if(!playerToken) return showStatus("Player details not found. Join the room again.");
+    if(!word) return showStatus("Type a word first.");
+
+    showStatus("Submitting answer...");
+    await callGame("submit_word",{
+      code:roomCode,
+      player_token:playerToken,
+      word
+    });
+    document.getElementById("word").value = "";
+    refreshState();
+  } catch(e) { showStatus("Error: "+e.message); }
+}
+
+roomCode = localStorage.getItem("lr_room") || "";
+if(roomCode) {
+  document.getElementById("roomCode").value = roomCode;
+  document.getElementById("roomInfo").textContent =
+    "Saved room: "+roomCode;
+}
+setInterval(()=>{
+  if(roomCode) refreshState();
+},3000);
+</script>
+</body>
+</html>
